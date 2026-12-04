@@ -1,0 +1,79 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <pthread.h>
+#include <locale.h>
+#include <unistd.h>
+
+
+typedef struct {
+    int id;
+    double value;
+} Event_data;
+
+typedef struct {
+    pthread_mutex_t mutex;
+    pthread_cond_t cond;
+    bool ready;
+    void *data;
+} Monitor;
+
+void monitor_init(Monitor *m) {
+    pthread_mutex_init(&m->mutex, NULL);
+    pthread_cond_init(&m->cond, NULL);
+    m->ready = false;
+    m->data = NULL;
+}
+
+void *producer_thread(void *arg) {
+    Monitor *mntr = (Monitor *)arg;
+    int id = 0;
+    while (1) {
+        sleep(1);
+        pthread_mutex_lock(&mntr->mutex);
+        if (mntr->ready) {
+           printf("ПОСТАВЩИК: Предыдущее сообщение не обработано\n");
+           pthread_mutex_unlock(&mntr->mutex);
+           continue;
+        }
+        Event_data *event = malloc(sizeof(Event_data));
+        event->id = id++;
+        event->value = id * 1.5;
+        mntr->data = event;
+        mntr->ready = true;
+        printf("ПОСТАВЩИК: Событие отпралено, номер: %d, value = %.1f\n", event->id, event->value);
+        pthread_cond_signal(&mntr->cond);
+        pthread_mutex_unlock(&mntr->mutex);
+    }
+    return NULL;
+}
+
+void *consumer_thread(void *arg) {
+    Monitor *mntr = (Monitor *)arg;
+    while(1) {
+        pthread_mutex_lock(&mntr->mutex);
+        while (!mntr->ready) {
+            pthread_cond_wait(&mntr->cond, &mntr->mutex);
+        }
+        Event_data *event = mntr->data;
+        mntr->data = NULL;
+        mntr->ready = false;
+        printf("ПОТРЕБИТЕЛЬ: Событие получено, номер: %d, value = %1.f\n", event->id, event->value);
+        pthread_mutex_unlock(&mntr->mutex);
+        free(event);
+    }
+    return NULL;
+}
+
+int main(void) {
+    setlocale(LC_ALL, "ru_RU.UTF-8");
+    Monitor monitor;
+    pthread_t producer, consumer;
+    monitor_init(&monitor);
+    printf("Монитор создан и запущен\n");
+    pthread_create(&consumer, NULL, consumer_thread, &monitor);
+    pthread_create(&producer, NULL, producer_thread, &monitor);
+    pthread_join(producer, NULL);
+    pthread_join(consumer, NULL);
+    return 0;
+}
