@@ -1,0 +1,67 @@
+#!/bin/bash -e
+
+delete_temp_dir(){
+    if [ -d "$TEMP_DIR" ]; then
+        rm -rf "$TEMP_DIR"
+    fi
+}
+
+trap delete_temp_dir EXIT HUP INT QUIT PIPE TERM
+
+if [ $# -ne 1 ]; then
+    echo "Error: file required" >&2
+    exit 1
+fi
+
+file_usr="$1"
+
+if [ ! -f "$file_usr" ]; then
+    echo "Error: file '$file_usr' not found" >&2
+    exit 2
+fi
+
+OUTPUT=$(grep "Output:" "$file_usr" | sed 's/.*Output:[[:space:]]*//')
+
+if [ -z "$OUTPUT" ]; then
+    echo "Error: 'Output:' comment not found in '$file_usr'" >&2
+    exit 3
+fi
+
+echo "File name found: $OUTPUT"
+
+TEMP_DIR=$(mktemp -d)
+cp -- "$file_usr" "$TEMP_DIR/"
+FILE_NAME="${file_usr##*/}"
+EXT="${FILE_NAME##*.}"
+
+if [ "$EXT" = "c" ] || [ "$EXT" = "cpp" ]; then
+    echo "compiling c/c++"
+    if ! gcc -o "$TEMP_DIR/$OUTPUT" "$TEMP_DIR/$FILE_NAME" 2> "$TEMP_DIR/build.log"; then
+        echo "Error: compilation failed" >&2
+        cat "$TEMP_DIR/build.log" >&2
+        exit 4
+    fi
+
+elif [ "$EXT" = "tex" ]; then
+    echo "compiling tex"
+    if ! pdflatex -interaction=nonstopmode -output-directory "$TEMP_DIR"\
+             "$TEMP_DIR/$FILE_NAME">"$TEMP_DIR/build.log" 2>&1; then
+        echo "Error: compilation failed" >&2
+        cat "$TEMP_DIR/build.log" >&2
+        exit 5
+    fi
+    NAME_OF_TEX="${FILE_NAME%.tex}"
+    if [ ! -f "$TEMP_DIR/$NAME_OF_TEX.pdf" ]; then
+        echo "Error: PDF file not found" >&2
+        exit 6
+    fi
+    mv "$TEMP_DIR/$NAME_OF_TEX.pdf" "$TEMP_DIR/$OUTPUT"
+else
+    echo "Error: unsupported file type '.$EXT'" >&2
+    exit 7
+fi
+
+FIN_DIR=$(dirname "$file_usr")
+cp -- "$TEMP_DIR/$OUTPUT" "$FIN_DIR/$OUTPUT"
+echo "Successful building"
+exit 0
