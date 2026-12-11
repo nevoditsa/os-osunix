@@ -1,0 +1,5 @@
+FROM alpine:latest
+RUN apk add --no-cache util-linux coreutils bash
+COPY file_locker.sh /usr/local/bin/file_locker.sh
+RUN chmod +x /usr/local/bin/file_locker.sh
+ENTRYPOINT ["/usr/local/bin/file_locker.sh"]
