@@ -1,5 +1,5 @@
 #!/bin/bash
-set -euo pipefail
+set -uo pipefail
 
 ID_CONTAINER="${HOSTNAME}"
 COUNTER=0
@@ -7,37 +7,35 @@ DIRECTORY="/shared_dir"
 LOCK_FILE="${DIRECTORY}/.lock"
 mkdir -p "$DIRECTORY"
 echo "${ID_CONTAINER} started"
+exec 9>"$LOCK_FILE"
 while true; do
     FILE_NAME=""
-    exec 9>"$LOCK_FILE"
-    if flock -x -w 10 9; then
-        i=1
-        while ((  i <= 999 )); do
-            CANDIDATE=$(printf "%03d" "$i")
-            GOAL_FILE="${DIRECTORY}/${CANDIDATE}"
-            if ( set -C; : > "$GOAL_FILE" ) 2>/dev/null; then
-                COUNTER=$((COUNTER + 1))
-                printf '%s %d\n' "$ID_CONTAINER" "$COUNTER" > "$GOAL_FILE"
-                FILE_NAME="$GOAL_FILE"
-                break
-            fi
-            i=$((i + 1))
-       done
-       flock -u 9
-       exec 9>&-
-       if (( i > 999 )); then
-           echo "${ID_CONTAINER}: no free file names" >&2
-           exit 1
-       fi
-    else
-        exec 9>&-
+    if ! flock -x -w 10 9; then
         echo "${ID_CONTAINER}: lock timeout. Retry" >&2
         sleep 1
         continue
     fi
+    i=1
+    while ((  i <= 999 )); do
+        CANDIDATE=$(printf "%03d" "$i")
+        GOAL_FILE="${DIRECTORY}/${CANDIDATE}"
+        if ( set -C; : > "$GOAL_FILE" ) 2>/dev/null; then
+            FILE_NAME="$GOAL_FILE"
+            break
+        fi
+        i=$(( i + 1 ))
+    done
+    if [[ -z "${FILE_NAME}" ]]; then
+        flock -u 9
+        exec 9>&-
+        echo "${ID_CONTAINER}: no free file names" >&2
+        exit 1
+    fi
+    flock -u 9
+    COUNTER=$((COUNTER + 1))
+    printf '%s %d\n' "$ID_CONTAINER" "$COUNTER" > "$GOAL_FILE"
     echo "${ID_CONTAINER}: $(basename "$FILE_NAME") is created. num=${COUNTER}"
     sleep 1
     rm -f "$FILE_NAME"
     echo "${ID_CONTAINER}: $(basename "$FILE_NAME") is deleted"
-done
 done
