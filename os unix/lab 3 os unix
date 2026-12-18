@@ -1,0 +1,257 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <limits.h>
+#include <stdint.h>
+
+typedef struct {
+    uint32_t state[5];
+    uint64_t count;
+    uint8_t buffer[64];
+} SHA1Context;
+
+static void sha1_transform(uint32_t state[5], const uint8_t block[64]) {
+    uint32_t w[80];
+    uint32_t a, b, c, d, e;
+    uint32_t temp;
+    for (int i = 0; i < 16; i++) {
+        w[i] = ((uint32_t)block[i * 4] << 24) |
+               ((uint32_t)block[i * 4 + 1] << 16) |
+               ((uint32_t)block[i * 4 + 2] << 8) |
+               ((uint32_t)block[i * 4 + 3]);
+    }
+    for (int i = 16; i < 80; i++) {
+        uint32_t xor = w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16];
+        w[i] = (xor << 1) | (xor >> 31);
+    }
+    a = state[0];
+    b = state[1];
+    c = state[2];
+    d = state[3];
+    e = state[4];
+    for (int i = 0; i < 80; i++) {
+        uint32_t f, k;   
+        if (i < 20) {
+            f = (b & c) | ((~b) & d);
+            k = 0x5A827999;
+        } else if (i < 40) {
+            f = b ^ c ^ d;
+            k = 0x6ED9EBA1;
+        } else if (i < 60) {
+            f = (b & c) | (b & d) | (c & d);
+            k = 0x8F1BBCDC;
+        } else {
+            f = b ^ c ^ d;
+            k = 0xCA62C1D6;
+        }
+        temp = ((a << 5) | (a >> 27)) + f + e + k + w[i];
+        e = d;
+        d = c;
+        c = (b << 30) | (b >> 2);
+        b = a;
+        a = temp;
+    }
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+}
+
+static void sha1_init(SHA1Context *ctx) {
+    ctx->state[0] = 0x67452301;
+    ctx->state[1] = 0xEFCDAB89;
+    ctx->state[2] = 0x98BADCFE;
+    ctx->state[3] = 0x10325476;
+    ctx->state[4] = 0xC3D2E1F0;
+    ctx->count = 0;
+}
+
+static void sha1_upd(SHA1Context *ctx, const uint8_t *data, size_t len) {
+    size_t index = (size_t)((ctx->count / 8) % 64);
+    ctx->count += (uint64_t)len * 8;
+    size_t part_len = 64 - index;
+    if (len >= part_len) {
+        memcpy(&ctx->buffer[index], data, part_len);
+        sha1_transform(ctx->state, ctx->buffer);
+        for (size_t i = part_len; i + 63 < len; i += 64) {
+            sha1_transform(ctx->state, &data[i]);
+        }
+        index = 0;
+    }
+    memcpy(&ctx->buffer[index], &data[(len >= part_len) ? (len - (len % 64)) : 0], 
+           len - ((len >= part_len) ? (len - (len % 64)) : 0));
+}
+
+static void sha1_final(SHA1Context *ctx, uint8_t digest[20]) {
+    uint8_t final_count[8];
+    uint8_t padding = 0x80;
+    for (int i = 0; i < 8; i++) {
+        final_count[i] = (uint8_t)((ctx->count >> ((7 - i) * 8)) & 0xFF);
+    }
+    sha1_upd(ctx, &padding, 1);
+    padding = 0x00;
+    while ((ctx->count % 512) != 448) {
+        sha1_upd(ctx, &padding, 1);
+    }
+    sha1_upd(ctx, final_count, 8);
+    for (int i = 0; i < 20; i++) {
+        digest[i] = (uint8_t)((ctx->state[i / 4] >> ((3 - (i % 4)) * 8)) & 0xFF);
+    }
+}
+
+static int compute_file_hash(const char *filepath, uint8_t hash[20]) {
+    FILE *file = fopen(filepath, "rb");
+    if (!file) {
+        return -1;
+    }
+    SHA1Context ctx;
+    sha1_init(&ctx);
+    uint8_t buffer[4096];
+    size_t bytes_read;
+    while ((bytes_read = fread(buffer, 1, sizeof(buffer), file)) > 0) {
+        sha1_upd(&ctx, buffer, bytes_read);
+    }
+    fclose(file);
+    sha1_final(&ctx, hash);
+    return 0;
+}
+
+typedef struct {
+    char path[PATH_MAX];
+    uint8_t hash[20];
+    ino_t inode;
+    dev_t device;
+} FileInfo;
+
+typedef struct {
+    FileInfo *entries;
+    size_t count;
+    size_t capacity;
+} List_files;
+
+static void list_files_init(List_files *list) {
+    list->capacity = 128;
+    list->count = 0;
+    list->entries = (FileInfo *)malloc(list->capacity * sizeof(FileInfo));
+    if (!list->entries) {
+        fprintf(stderr, "Ошибка: не удалось выделить память\n");
+        exit(1);
+    }
+}
+
+static int list_files_add(List_files *list, const char *path, 
+                        const uint8_t hash[20], ino_t inode, dev_t device) {
+    if (list->count >= list->capacity) {
+        list->capacity *= 2;
+        FileInfo *new_entries = (FileInfo *)realloc(list->entries, 
+                                                     list->capacity * sizeof(FileInfo));
+        if (!new_entries) {
+            fprintf(stderr, "Ошибка: не удалось выделить память\n");
+            return -1;
+        }
+        list->entries = new_entries;
+    }
+    FileInfo *entry = &list->entries[list->count];
+    strncpy(entry->path, path, PATH_MAX - 1);
+    entry->path[PATH_MAX - 1] = '\0';
+    memcpy(entry->hash, hash, 20);
+    entry->inode = inode;
+    entry->device = device;    
+    list->count++;
+    return 0;
+}
+
+static void list_files_free(List_files *list) {
+    free(list->entries);
+    list->entries = NULL;
+    list->count = 0;
+    list->capacity = 0;
+}
+
+static void scan_directory(const char *dir_path, List_files *list) {
+    DIR *dir = opendir(dir_path);
+    if (!dir) {
+        perror(dir_path);
+        return;
+    }
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+            continue;
+        }
+        char full_path[PATH_MAX];
+        snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, entry->d_name);
+        struct stat st;
+        if (lstat(full_path, &st) != 0) {
+            continue;
+        }   
+        if (S_ISDIR(st.st_mode)) {
+            scan_directory(full_path, list);
+        }
+        else if (S_ISREG(st.st_mode)) {
+            uint8_t hash[20];
+            if (compute_file_hash(full_path, hash) == 0) {
+                list_files_add(list, full_path, hash, st.st_ino, st.st_dev);
+            }
+        }
+    }   
+    closedir(dir);
+}
+
+int main(int argc, char *argv[]) {
+    if (argc != 2) {
+        fprintf(stderr, "Использование: %s <каталог>\n", argv[0]);
+        return 1;
+    }
+    const char *target_dir = argv[1];
+    struct stat st;
+    if (stat(target_dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        fprintf(stderr, "Ошибка: '%s' не является директорией\n", target_dir);
+        return 1;
+    }
+    printf("\nСканирование: %s\n", target_dir);
+    List_files file_list;
+    list_files_init(&file_list);
+    scan_directory(target_dir, &file_list);
+    printf("Найдено файлов: %zu\n\n", file_list.count);
+    int duplicates_found = 0;
+    int links_created = 0;
+    int errors = 0;
+    for (size_t i = 0; i < file_list.count; i++) {
+        for (size_t j = i + 1; j < file_list.count; j++) {
+            FileInfo *file1 = &file_list.entries[i];
+            FileInfo *file2 = &file_list.entries[j];
+            if (memcmp(file1->hash, file2->hash, 20) != 0) {
+                continue;
+            }
+            if (file1->inode == file2->inode && file1->device == file2->device) {
+                continue;
+            }
+            duplicates_found++;
+            printf("Найден дубликат:\n");
+            printf("Оригинал: %s\n", file1->path);
+            printf("Дубликат: %s\n", file2->path);
+            if (unlink(file2->path) != 0) {
+                perror("Ошибка удаления");
+                errors++;
+                continue;
+            }
+            if (link(file1->path, file2->path) != 0) {
+                perror("Ошибка создания ссылки");
+                errors++;
+                continue;
+            }
+            printf("Заменено жёсткой ссылкой\n\n");
+            links_created++;
+        }
+    }
+    printf("\nВсего дубликатов найдено: %d\n", duplicates_found);
+    printf("Заменено жёсткими ссылками: %d\n", links_created);
+    printf("Ошибок: %d\n", errors);
+    list_files_free(&file_list);
+    return 0;
+}
