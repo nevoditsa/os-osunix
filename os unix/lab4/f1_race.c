@@ -45,12 +45,12 @@ static void work_handler(struct work_struct *queue_work)
     atomic_set(&st->state, F1_RUNNING);
     current_stage = st->seq - 1;
     mutex_unlock(&f1_lock);
-    pr_info("Stage %s RUNNING (seq=%d)\n", st->name, st->seq);
+    pr_info("[F1] Stage %s RUNNING (seq=%d)\n", st->name, st->seq);
     msleep(1000);
     mutex_lock(&f1_lock);
     atomic_set(&st->state, F1_DONE);
     mutex_unlock(&f1_lock);
-    pr_info("Stage %s DONE (seq=%d)\n", st->name, st->seq);
+    pr_info("[F1] Stage %s DONE (seq=%d)\n", st->name, st->seq);
     if (st->seq < F1_STAGES && !atomic_read(&flag)) {
         schedule_work(&stages[st->seq].queue_work);
     }
@@ -101,7 +101,7 @@ static int __init f1_init(void)
         pr_err("Failed to create /proc/f1_race\n");
         return -ENOMEM;
     }
-    pr_info("Module loaded, first stage\n");
+    pr_info("[F1] Module loaded, first stage\n");
     schedule_work(&stages[0].queue_work);
     return 0;
 }
@@ -113,7 +113,7 @@ static void __exit f1_exit(void) {
     for (i = 0; i < F1_STAGES; i++) {
         cancel_work_sync(&stages[i].queue_work);
     }
-    pr_info("Module unloaded\n");
+    pr_info("[F1] Module unloaded\n");
 }
 
 module_init(f1_init);
