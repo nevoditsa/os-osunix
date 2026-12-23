@@ -120,3 +120,5 @@ module_init(f1_init);
 module_exit(f1_exit);
 
 MODULE_LICENSE("GPL");
+MODULE_AUTHOR("nevod");
+MODULE_DESCRIPTION("Горизонтально масштабируемый сервис"); 
